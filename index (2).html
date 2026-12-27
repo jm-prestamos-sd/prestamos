@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>App Credit</title>
+<style>
+:root{color-scheme:light dark;--bg:#eef3f0;--card:#fff;--ink:#14251f;--mute:#566a62;--line:#cddbd4;--acc:#0b6b4b;--on:#fff;--late:#b3261e}
+@media(prefers-color-scheme:dark){:root{--bg:#0e1a16;--card:#172721;--ink:#e6f1ec;--mute:#9db3aa;--line:#2c433a;--acc:#5fd3a6;--on:#06241a;--late:#ff8a80}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,sans-serif}
+main{max-width:34rem;margin:auto;padding:1rem}
+h1{font-size:1.4rem}h2{font-size:1.1rem}
+section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:1rem;margin-bottom:1rem}
+label{display:block;margin:.5rem 0;color:var(--mute)}
+input,select,button{font:inherit;width:100%;padding:.6rem;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink)}
+button{background:var(--acc);color:var(--on);border:0;font-weight:600}
+.big{font-size:2rem;font-weight:700}
+.row{display:flex;justify-content:space-between;gap:.5rem;align-items:center;border-top:1px solid var(--line);padding:.6rem 0}
+.row button{width:auto}
+.sel{border:2px solid var(--acc);border-radius:8px;padding:.75rem;margin-bottom:.5rem}
+small{color:var(--mute);display:block}.late{color:var(--late)}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<h1>App Credit</h1>
+<section id="login">
+<form id="lf">
+<label>Teléfono (cliente) o correo (administrador)<input id="u" required autocapitalize="none"></label>
+<label>Clave<input id="pw" type="password" required></label>
+<button>Entrar</button>
+</form>
+</section>
+<section id="form" hidden>
+<h2>Nuevo cliente</h2>
+<form id="f">
+<label>Nombre<input id="n" required></label>
+<label>Teléfono (será su usuario)<input id="tel" type="tel" required></label>
+<label>Clave del cliente (mínimo 6)<input id="cl" minlength="6" required></label>
+<label>Tipo de préstamo<select id="ty"><option value="x">Interés + abono al capital</option><option value="f">Cuota fija</option></select></label><label id="lnc" hidden>Cantidad de cuotas<input id="nc" type="number" min="1" step="1" value="4"></label>
+<label>Monto prestado (RD$)<input id="m" type="number" min="1" required></label>
+<label>Frecuencia<select id="fr"><option value="s">Semanal</option><option value="q" selected>Quincenal</option><option value="m">Mensual</option></select></label>
+<label>Interés por cuota (%)<input id="pc" type="number" min="0" step="0.1" value="10" required></label>
+<label>Fecha del préstamo<input id="d" type="date" required></label>
+<button>Guardar cliente</button>
+</form>
+</section>
+<section id="panel" hidden>
+<button id="ver" hidden></button>
+<label id="ls">Cliente<select id="sel"></select></label>
+<div id="det"></div>
+</section>
+<p id="msg" role="status"></p>
+<button id="out" hidden>Cerrar sesión</button>
+</main>
+<script type="module">
+const V='https://www.gstatic.com/firebasejs/13.5.1/';
+const {initializeApp}=await import(V+'firebase-app.js');
+const A=await import(V+'firebase-auth.js');
+const F=await import(V+'firebase-firestore.js');
+const cfg={apiKey:"AIzaSyCk7TuiOy-aVDgsl5S-9sL1hiXtLiY6Y3s",authDomain:"misprestamos-4749a.firebaseapp.com",projectId:"misprestamos-4749a",storageBucket:"misprestamos-4749a.firebasestorage.app",messagingSenderId:"1029718256534",appId:"1:1029718256534:web:1dbc1d0f7165275dbb4bb7"};
+const app=initializeApp(cfg),auth=A.getAuth(app),db=F.getFirestore(app);
+const alta=A.getAuth(initializeApp(cfg,'alta'));
+await A.setPersistence(alta,A.inMemoryPersistence);
+
+const $=i=>document.getElementById(i);
+const correo=u=>u.includes('@')?u.trim():u.replace(/\D/g,'').replace(/^1(?=\d{10}$)/,'')+'@cliente.misprestamos.app';
+const money=v=>'RD$'+v.toLocaleString('es-DO',{minimumFractionDigits:2,maximumFractionDigits:2});
+const esc=s=>String(s).replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
+const r2=v=>Math.round(v*100)/100;
+const say=t=>$('msg').textContent=t;
+const dia=v=>new Date(v+'T12:00');
+const isoHoy=()=>{const d=new Date();d.setMinutes(d.getMinutes()-d.getTimezoneOffset());return d.toISOString().slice(0,10)};
+const dias=(a,b)=>Math.max(0,Math.round((b-a)/864e5));
+const BASE={s:.05,q:.1,m:.2};
+let L=[],admin=false,cur='',hc='',elegido=null,stop=null,ver=false;
+
+const nom=l=>typeof l.n==='string'?l.n:'Sin nombre';
+const cuotas=l=>l.cu??(typeof l.n==='number'?l.n:1);
+const saldo=l=>l.pagos.reduce((a,p)=>r2(a-p.cap),l.m);
+function fecha(l,i){
+ const f=dia(l.d);
+ if(l.fr==='m'){const n=f.getDate();f.setDate(1);f.setMonth(f.getMonth()+i);f.setDate(Math.min(n,new Date(f.getFullYear(),f.getMonth()+1,0).getDate()))}
+ else f.setDate(f.getDate()+(l.fr==='s'?7:15)*i);
+ return f;
+}
+function estado(l){
+ const iso=(admin&&hc)||isoHoy(),h=dia(iso),next=fecha(l,l.pagos.length+1),d=saldo(l)>0?dias(next,h):0;
+ let desde=new Date(next);desde.setDate(desde.getDate()+3);
+ const u=l.pagos.at(-1)?.iso;if(u&&dia(u)>desde)desde=dia(u);
+ const pierde=saldo(l)>0?Math.min(20,5*dias(desde,h)):0;
+ const score=Math.max(0,[...(l.hist||[]).flatMap(x=>x.pagos),...l.pagos].reduce((a,p)=>Math.min(100,Math.max(0,a-p.pierde+p.sube)),100)-pierde);
+ return {iso,next,d,pierde,score,recargo:d>=8,tasa:(l.pct!=null?l.pct/100:BASE[l.fr])+(d>=8?(l.fr==='s'?.015:.03):0)};
+}
+function draw(){
+ const V=admin?L.filter(x=>!!x.arch===ver):L;
+ $('ver').hidden=!admin;$('ver').textContent=ver?'← Volver a clientes':'Ver registro de saldados ('+L.filter(x=>x.arch).length+')';
+ $('sel').innerHTML=V.map(l=>`<option value="${l.id}">${esc(nom(l))}${l.aviso?' (avisó pago)':''}</option>`).join('');
+ const l=V.find(x=>x.id===cur)||V[0];
+ if(!l){$('det').innerHTML=`<p>${ver?'El registro está vacío.':'No hay préstamos activos.'}</p>`;return}
+ cur=$('sel').value=l.id;
+ const s=saldo(l),e=estado(l),fijo=l.tipo==='f',int=r2((fijo?l.m:s)*e.tasa),cinco=r2(s*.05),capF=fijo?(l.pagos.length+1>=cuotas(l)?s:Math.min(s,r2(l.m/cuotas(l)))):0,av=l.aviso?(fijo?capF:l.aviso.cap):0;
+ let h=`<p>${esc(nom(l))}</p><small>Capital que falta</small><div class="big">${money(s)}</div><p>Prestado: ${money(l.m)}<br>${fijo?'Cuota fija. Total que falta: '+money(r2(s+r2(l.m*(l.pct??BASE[l.fr]*100)/100)*Math.max(0,cuotas(l)-l.pagos.length)))+'<br>':''}Interés por cuota: ${+((l.pct!=null?l.pct:BASE[l.fr]*100)).toFixed(2)}%<br><b>Puntaje: ${e.score} de 100</b></p>`;
+ if(s<=0){h+='<p><b>Préstamo saldado</b></p>';if(admin)h+=l.arch?'<p><button data-rest>Devolver a clientes</button></p>':'<p><button data-arch>Saldo completado: guardar en registro</button></p>'}
+ else{
+  if(admin)h+=`<label>Fecha del cobro<input id="hc" type="date" value="${e.iso}"></label>`;
+  h+=`<p class="${e.d?'late':''}">${e.d?'Atrasado '+e.d+' días desde el ':'Próximo pago: '}${e.next.toLocaleDateString('es-DO')}</p>`;
+  if(e.recargo)h+=`<p class="late">Con recargo: interés de ${+(e.tasa*100).toFixed(1)}%.</p>`;
+  if(l.aviso)h+=admin?`<div class="sel"><p>Avisó el ${dia(l.aviso.iso).toLocaleDateString('es-DO')} un pago con ${money(av)} al capital. Total con la fecha de cobro elegida: <b>${money(r2(int+av))}</b>. Verifica que recibiste el dinero.</p><button data-cap="${av}">Confirmar cobro</button><p><button data-no>Rechazar aviso</button></p></div>`:'<p class="sel">Pago pendiente de confirmación.</p>';
+  if(admin||!l.aviso){
+   const caja=()=>`<div class="sel"><small>Monto a pagar</small><div class="big">${money(r2(int+elegido))}</div><p>Entrega o transfiere el dinero y luego avisa.</p><button data-avisar>Ya pagué, avisar</button></div>`;
+   if(fijo)h+=`<div class="row"><div>Cuota ${l.pagos.length+1} de ${cuotas(l)}<small>Capital ${money(capF)}, interés ${money(int)}</small><b>${money(r2(int+capF))}</b></div><button data-cap="${capF}">${admin?'Cobrar':'Pagar'}</button></div>`;
+   else{h+=[['1. Solo interés',0],['2. Interés + 5% del capital',cinco]].map(([t,c])=>`<div class="row"><div>${t}<small>Al capital: ${money(c)}</small><b>${money(r2(int+c))}</b></div><button data-cap="${c}">${admin?'Cobrar':'Pagar'}</button></div>`).join('');
+   h+=`<div class="row"><div style="flex:1">3. Otro monto<label>Abono al capital (RD$)<input id="ab" type="number" min="0" step="0.01"></label><b id="tot">Interés: ${money(int)}</b></div><button data-otro>${admin?'Cobrar':'Pagar'}</button></div>`;
+   }
+   if(!admin&&elegido!==null)h+=caja();
+  }
+ }
+ if(admin&&s>0&&!l.pagos.length)h+=`<h2>Corregir datos</h2><label>Nombre<input id="en" value="${typeof l.n==='string'?esc(l.n):''}"></label><label>Tipo de préstamo<select id="et"><option value="x">Interés + abono al capital</option><option value="f"${fijo?' selected':''}>Cuota fija</option></select></label><label>Cantidad de cuotas (solo cuota fija)<input id="ec" type="number" min="1" value="${cuotas(l)}"></label><button data-edit>Guardar corrección</button>`;
+ if(s<=0&&admin)h+=`<h2>Nuevo préstamo</h2><label>Tipo de préstamo<select id="nty"><option value="x">Interés + abono al capital</option><option value="f">Cuota fija</option></select></label><label id="lncn" hidden>Cantidad de cuotas<input id="ncn" type="number" min="1" step="1" value="4"></label><label>Monto (RD$)<input id="nm" type="number" min="1"></label><label>Frecuencia<select id="nf"><option value="s">Semanal</option><option value="q" selected>Quincenal</option><option value="m">Mensual</option></select></label><label>Interés por cuota (%)<input id="np" type="number" min="0" step="0.1" value="10"></label><label>Fecha<input id="nd" type="date" value="${isoHoy()}"></label><button data-nuevo>Crear préstamo nuevo</button>`;
+ if(l.hist?.length)h+='<h2>Préstamos anteriores</h2>'+l.hist.map(x=>`<div class="row"><div>${dia(x.d).toLocaleDateString('es-DO')}<small>Interés cobrado ${money(x.pagos.reduce((a,p)=>r2(a+p.int),0))}, ${x.pagos.length} pagos</small></div><b>${money(x.m)}</b></div>`).join('');
+ if(l.pagos.length)h+='<h2>Pagos confirmados</h2>'+l.pagos.map(p=>`<div class="row"><div>${dia(p.iso).toLocaleDateString('es-DO')}<small>Interés ${money(p.int)}, capital ${money(p.cap)}</small></div><b>${money(r2(p.int+p.cap))}</b></div>`).join('')+(admin?'<p><button data-undo>Deshacer último cobro</button></p>':'');
+ $('det').innerHTML=h;
+}
+const guardar=(id,data)=>F.updateDoc(F.doc(db,'loans',id),data).catch(()=>say('No se pudo guardar. Revisa la conexión.'));
+
+$('det').onclick=ev=>{
+ const d=ev.target.dataset,l=L.find(x=>x.id===cur);let cap;say('');
+ if('avisar'in d){guardar(l.id,{aviso:{cap:elegido,iso:isoHoy()}});elegido=null;return}
+ if('nuevo'in d){const m=+$('nm').value,f=$('nd').value;if(!(m>0)||!f||!$('np').value||+$('np').value<0){say('Escribe el monto, el interés y la fecha.');return}
+  ver=false;hc='';guardar(l.id,{hist:[...(l.hist||[]),{m:l.m,fr:l.fr,pct:l.pct??BASE[l.fr]*100,tipo:l.tipo||'x',cu:cuotas(l),d:l.d,pagos:l.pagos}],m,fr:$('nf').value,pct:+$('np').value,tipo:$('nty').value,cu:Math.max(1,Math.round(+$('ncn').value||1)),d:f,pagos:[],aviso:null,arch:false});say('Préstamo nuevo creado.');return}
+ if('edit'in d){const n=$('en').value.trim();if(!n){say('Escribe el nombre.');return}
+  guardar(l.id,{n,tipo:$('et').value,cu:Math.max(1,Math.round(+$('ec').value||1)),aviso:null});say('Datos corregidos.');return}
+ if('arch'in d){guardar(l.id,{arch:true});return}
+ if('rest'in d){guardar(l.id,{arch:false});return}
+ if('no'in d){guardar(l.id,{aviso:null});return}
+ if('undo'in d){guardar(l.id,{pagos:l.pagos.slice(0,-1)});return}
+ if('cap'in d)cap=+d.cap;
+ else if('otro'in d){cap=r2(+$('ab').value);if(!$('ab').value||cap<0||cap>saldo(l)){say('Escribe un abono entre 0 y '+money(saldo(l)));return}}
+ else return;
+ if(!admin){elegido=cap;draw();document.querySelector('[data-avisar]').scrollIntoView({block:'nearest'});return}
+ const x=estado(l),c=r2(saldo(l)*.05);
+ const pago={iso:x.iso,int:r2((l.tipo==='f'?l.m:saldo(l))*x.tasa),cap,pierde:x.pierde,sube:l.tipo==='f'||x.d>3?0:cap>c?10:cap===c?5:0};
+ hc='';guardar(l.id,{pagos:[...l.pagos,pago],aviso:null});
+};
+$('det').onchange=ev=>{if(ev.target.id==='nty')$('lncn').hidden=ev.target.value!=='f';
+ if(ev.target.id==='hc'){hc=ev.target.value;draw()}};
+$('ver').onclick=()=>{ver=!ver;cur='';hc='';say('');draw()};
+$('ty').onchange=()=>$('lnc').hidden=$('ty').value!=='f';
+$('sel').onchange=ev=>{cur=ev.target.value;hc='';elegido=null;draw()};
+$('lf').onsubmit=ev=>{ev.preventDefault();say('Entrando…');A.signInWithEmailAndPassword(auth,correo($('u').value),$('pw').value).then(()=>say('')).catch(()=>say('Usuario o clave incorrectos, o no hay conexión.'))};
+$('out').onclick=()=>A.signOut(auth).then(()=>location.reload());
+$('f').onsubmit=async ev=>{
+ ev.preventDefault();say('Guardando…');
+ try{
+  const {user}=await A.createUserWithEmailAndPassword(alta,correo($('tel').value),$('cl').value);
+  await F.setDoc(F.doc(db,'loans',user.uid),{n:$('n').value.trim(),m:+$('m').value,fr:$('fr').value,pct:+$('pc').value,tipo:$('ty').value,cu:Math.max(1,Math.round(+$('nc').value||1)),d:$('d').value,pagos:[],aviso:null});
+  await A.signOut(alta);cur=user.uid;ev.target.reset();$('lnc').hidden=true;$('d').value=isoHoy();say('Cliente guardado.');
+ }catch(e){say(e.code==='auth/email-already-in-use'?'Ese teléfono ya tiene una cuenta.':'No se pudo guardar: '+e.code)}
+};
+A.onAuthStateChanged(auth,user=>{
+ if(stop)stop();
+ $('login').hidden=!!user;$('panel').hidden=$('out').hidden=!user;$('form').hidden=true;
+ if(!user)return;
+ stop=F.onSnapshot(F.collection(db,'loans'),q=>{
+  admin=true;$('form').hidden=false;$('ls').hidden=false;
+  L=q.docs.map(x=>({id:x.id,...x.data()}));draw();
+ },()=>{
+  admin=false;$('ls').hidden=true;
+  stop=F.onSnapshot(F.doc(db,'loans',user.uid),x=>{L=x.exists()?[{id:x.id,...x.data()}]:[];draw();say(L.length?'':'Sin préstamo y sin permiso de administrador. Tu UID es: '+user.uid)},()=>say('No se pudo cargar tu préstamo.'));
+ });
+});
+$('d').value=isoHoy();
+</script>
+</body>
+</html>
